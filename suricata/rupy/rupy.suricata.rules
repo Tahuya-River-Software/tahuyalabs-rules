@@ -1,0 +1,14 @@
+# Suricata rules for "rupy", an aarch64 DDoS bot with a plain-text control protocol, delivered over ADB (seen in early December 2026).
+# Line formats come from static reading of one build; the ADB rule comes from the logged text of a delivery. No packet capture of this
+# bot was available: the rules were run only on a synthetic capture. No rule holds a control address, a
+# download host or a port of the campaign; 1019004 names TCP 5555 because that is the ADB port.
+# sids 1019001-1019004.
+#
+# --- control connection, any port: the first thing the bot sends is "BOT " + its MAC as 12 lower-case hex digits (or the word unknown) + LF
+alert tcp any any -> any any (msg:"rupy bot first client line (BOT + MAC or unknown)"; flow:established,to_server; dsize:11<>18; content:"BOT "; depth:4; pcre:"/^BOT (?:[0-9a-f]{12}|unknown)\n$/"; stream_size:client,<,20; flowbits:set,rupy.hello; classtype:trojan-activity; sid:1019001; rev:1;)
+# --- control connection, any port: status line sent once a minute: STATS|<cpus>|<load %>|<total memory>|<used memory>|<machine>
+alert tcp any any -> any any (msg:"rupy bot STATS line"; flow:established,to_server; dsize:<160; content:"STATS|7c|"; depth:6; pcre:"/^STATS\|\d{1,6}\|\d{1,3}\|\d{1,20}\|\d{1,20}\|[A-Za-z0-9_.\-]{1,64}\n/"; threshold:type limit,track by_src,count 1,seconds 300; classtype:trojan-activity; sid:1019002; rev:1;)
+# --- the same status line on a connection that began with the BOT line (both seen: higher confidence)
+alert tcp any any -> any any (msg:"rupy bot STATS line after BOT hello"; flow:established,to_server; flowbits:isset,rupy.hello; dsize:<160; content:"STATS|7c|"; depth:6; pcre:"/^STATS\|\d{1,6}\|\d{1,3}\|\d{1,20}\|\d{1,20}\|[A-Za-z0-9_.\-]{1,64}\n/"; threshold:type limit,track by_src,count 1,seconds 300; classtype:trojan-activity; sid:1019003; rev:1;)
+# --- ADB delivery: a shell request that names the file rupybin (text from a logged delivery; the pushing tool is not in the bot)
+alert tcp any any -> any 5555 (msg:"ADB shell request saving or starting a file named rupybin"; flow:established,to_server; content:"OPEN"; content:"shell"; distance:20; within:5; content:"rupybin"; distance:0; within:4096; classtype:trojan-activity; sid:1019004; rev:1;)

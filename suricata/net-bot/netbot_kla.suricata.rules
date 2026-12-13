@@ -1,0 +1,12 @@
+# net_bot (kla.sh loader): control check-in, updater probe, payload and loader downloads, Telnet loader marker.
+# The check-in rule keys on the constant opening bytes of the control connection; it does not depend on the server address.
+# Tested offline with Suricata 7 against a synthetic capture built from the recovered protocol, not real control traffic.
+# The rule on the server address and the kla.sh URI rule were not exercised by that capture.
+# Change the sids to fit your local range. See note 003 at tahuyalabs.com.
+alert ip $HOME_NET any -> 160.119.66.206 any (msg:"NETBOT-KLA traffic to net_bot C2/payload host 160.119.66.206"; threshold:type limit,track by_src,count 1,seconds 300; classtype:trojan-activity; sid:1002901; rev:1;)
+alert tcp $HOME_NET any -> $EXTERNAL_NET any (msg:"NETBOT-KLA C2 check-in: plaintext XOR hello + static-key ChaCha20 bot id"; flow:established,to_server; content:"XOR|0a|"; depth:4; content:"|d2|"; distance:0; within:1; content:"|1c 1a 61 89|"; distance:1; within:4; classtype:trojan-activity; sid:1002902; rev:1;)
+alert tcp $HOME_NET any -> $EXTERNAL_NET any (msg:"NETBOT-KLA C2 hello (XOR newline, 4-byte first segment)"; flow:established,to_server; dsize:4; content:"XOR|0a|"; depth:4; flowbits:set,netbot.hello; classtype:trojan-activity; sid:1002903; rev:1;)
+alert tcp $HOME_NET any -> $EXTERNAL_NET any (msg:"NETBOT-KLA updater version probe (XOR NUL)"; flow:established,to_server; dsize:4; content:"XOR|00|"; depth:4; classtype:trojan-activity; sid:1002904; rev:1;)
+alert http $HOME_NET any -> $EXTERNAL_NET any (msg:"NETBOT-KLA payload/update download /bins/net.<arch>"; flow:established,to_server; http.method; content:"GET"; http.uri; content:"/bins/net."; startswith; pcre:"/^\/bins\/net\.[a-z0-9_]{2,8}$/"; classtype:trojan-activity; sid:1002905; rev:1;)
+alert http $HOME_NET any -> $EXTERNAL_NET any (msg:"NETBOT-KLA loader script download kla.sh"; flow:established,to_server; http.uri; content:"/bins/kla.sh"; classtype:trojan-activity; sid:1002906; rev:1;)
+alert tcp $EXTERNAL_NET any -> $HOME_NET 23 (msg:"NETBOT-KLA telnet loader marker /bin/busybox BOTNET"; flow:established,to_server; content:"/bin/busybox BOTNET"; classtype:attempted-admin; sid:1002907; rev:1;)

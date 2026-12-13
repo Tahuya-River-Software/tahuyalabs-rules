@@ -1,0 +1,22 @@
+# V3G4-style Mirai (files MMaaRRiiOisecTanee.<arch>): control check-in, scan-result report, control-name lookup,
+# Huawei HG532 CVE-2017-17215 self-propagation, payload download, Telnet shell check.
+# Written from the i386 build. NOT tested: no capture was available.
+# tcp/60195 is the control port, tcp/59736 the port scan results are reported to.
+# Change the sids to fit your local range. See note 004 at tahuyalabs.com.
+# C2 check-in: 00 00 00 01, then 1 length byte (< 32) and the infection tag. Port is campaign-specific.
+alert tcp $HOME_NET any -> $EXTERNAL_NET 60195 (msg:"V3G4-Mirai C2 check-in (tcp/60195)"; flow:established,to_server; dsize:<40; content:"|00 00 00 01|"; depth:4; byte_test:1,<,32,4; classtype:trojan-activity; sid:9002501; rev:1;)
+
+# Scan report: 00, victim IPv4 (4), port 00 17 (tcp/23), user-len, user, pass-len, pass.
+alert tcp $HOME_NET any -> $EXTERNAL_NET 59736 (msg:"V3G4-Mirai Telnet scan result report (tcp/59736)"; flow:established,to_server; dsize:<80; content:"|00|"; depth:1; content:"|00 17|"; offset:5; depth:2; classtype:trojan-activity; sid:9002502; rev:1;)
+
+# DNS lookup of the C2 name (sent straight to 8.8.8.8 by the bot). fearedwashere[.]redirectme[.]net
+alert dns $HOME_NET any -> any any (msg:"V3G4-Mirai C2 domain lookup"; dns.query; content:"fearedwashere.redirectme.net"; nocase; classtype:trojan-activity; sid:9002503; rev:1;)
+
+# Huawei HG532 CVE-2017-17215 with this build's fixed Digest values and payload name.
+alert tcp any any -> any 37215 (msg:"V3G4-Mirai Huawei HG532 CVE-2017-17215 self-rep"; flow:established,to_server; content:"POST /ctrlt/DeviceUpgrade_1"; depth:27; content:"88645cefb1f9ede0e336e3569d75ee30"; content:"MMaaRRiiOisecTanee"; classtype:attempted-admin; sid:9002504; rev:1;)
+
+# Payload fetches (loader script path and binary name).
+alert http any any -> any any (msg:"V3G4-Mirai payload download (MMaaRRiiOisecTanee)"; flow:established,to_server; http.uri; content:"MMaaRRiiOisecTanee."; classtype:trojan-activity; sid:9002505; rev:1;)
+
+# Telnet login probe used by the scanner to confirm a shell.
+alert tcp any any -> any 23 (msg:"V3G4-Mirai Telnet shell check (busybox V3G4)"; flow:established,to_server; content:"/bin/busybox V3G4"; classtype:trojan-activity; sid:9002506; rev:1;)

@@ -1,0 +1,50 @@
+# std000 TLS / HTTP/2 fingerprint rules (Suricata 7), supplement to the std000 rule set, sids 1011020-1011029.
+# std000 is a custom MIPS IoT bot with its own TLS 1.3 client, used for DNS-over-TLS lookups of its control name and for HTTPS floods.
+# Written from static analysis of the bot's code only: no traffic of this bot was available, so every byte layout here is reconstructed, not observed.
+# Limits: the hello is fixed in shape (no GREASE, 3 suites, x25519 only, fixed extension order), which is what these rules match; a rebuilt
+# TLS client changes all of them. The ja3 rules need JA3 support enabled. The two size rules (1011025, 1011026) assume one record per TCP
+# segment and need app-layer.protocols.tls.encryption-handling set to full: with the default setting Suricata stops inspecting a TLS flow
+# after the handshake and they stay silent. No key material is used.
+# $HOME_NET / $EXTERNAL_NET as in suricata.yaml. See note 011 at tahuyalabs.com.
+
+# --- JA3 (computed from the code, not observed) ---
+# 1011020: hello without SNI: the resolver (tcp/853), the TLS variant of the TCP flood, HTTPS floods against a bare address.
+# Catches all three on any port. Cannot tell them apart; misses everything if JA3 is off. Ordinary software: unlikely, the list of exactly
+# three TLS 1.3 suites in this order with a single group and no GREASE is not what browsers or common libraries send; a small embedded TLS stack could collide.
+alert tls $HOME_NET any -> any any (msg:"STD000 TLS client JA3, hello without SNI (resolver or flood)"; flow:established,to_server; ja3.hash; content:"2163b8136369ca58fec40c0fd708e6ef"; threshold:type limit, track by_src, count 1, seconds 300; classtype:trojan-activity; sid:1011020; rev:1;)
+# 1011021: hello with SNI: HTTPS floods (HTTP/1.1 or HTTP/2) against a host name. Victim-side or infected-side. Same collision risk as 1011020.
+alert tls any any -> any any (msg:"STD000 TLS client JA3, hello with SNI (HTTPS flood)"; flow:established,to_server; ja3.hash; content:"b9a544540cc03af5e18fa169797e16d8"; threshold:type limit, track by_src, count 1, seconds 60; classtype:attempted-dos; sid:1011021; rev:1;)
+
+# --- resolver: DNS-over-TLS lookups on tcp/853 (works without JA3) ---
+# 1011022: the bot writes the 5-byte record header with its own send call, so the first data segment is 16 03 01 00 af alone
+# (hello of 175 bytes). Catches the start of each lookup. Misses it when the stack merges the two writes. Ordinary software: very unlikely,
+# TLS libraries send header and hello together.
+alert tcp $HOME_NET any -> any 853 (msg:"STD000 resolver - lone 5-byte TLS record header 16 03 01 00 af to tcp/853"; flow:established,to_server; dsize:5; content:"|16 03 01 00 af|"; threshold:type limit, track by_src, count 1, seconds 300; classtype:command-and-control; sid:1011022; rev:1;)
+# 1011023: the whole resolver hello on the reassembled stream: fixed lengths (record 175, body 171, extensions 92), three suites,
+# the fixed extension block, no SNI, and ALPN http/1.1 as the last extension (DNS-over-TLS clients normally offer "dot" or no ALPN).
+# Catches every lookup the bot makes. Cannot see the name asked. Ordinary software: very unlikely.
+alert tcp $HOME_NET any -> any 853 (msg:"STD000 resolver - DoT ClientHello, 3 suites, no SNI, ALPN http/1.1"; flow:established,to_server; content:"|16 03 01 00 af 01 00 00 ab 03 03|"; depth:11; content:"|20|"; offset:43; depth:1; content:"|00 06 13 03 13 01 13 02 01 00 00 5c 00 2b 00 03 02 03 04 00 0a 00 04 00 02 00 1d 00 0d 00 0a 00 08 08 04 04 03 04 01 08 05 00 2d 00 02 01 01 00 33 00 26 00 24 00 1d 00 20|"; offset:76; depth:57; content:"|00 10 00 0b 00 09 08|http/1.1"; offset:165; depth:15; threshold:type limit, track by_src, count 1, seconds 300; classtype:command-and-control; sid:1011023; rev:1;)
+# 1011024: the same hello matched on the single segment that carries it (175 bytes, or 180 when merged with the header), so that the
+# two size rules below can follow it packet by packet. Only sets a flowbit.
+alert tcp $HOME_NET any -> any 853 (msg:"STD000 resolver - DoT ClientHello segment (flowbit)"; flow:established,to_server; dsize:174<>181; content:"|00 06 13 03 13 01 13 02 01 00 00 5c 00 2b 00 03 02 03 04|"; content:"|00 10 00 0b 00 09 08|http/1.1"; distance:0; isdataat:!1,relative; flowbits:set,std000.dot; flowbits:noalert; classtype:command-and-control; sid:1011024; rev:1;)
+# 1011025: client Finished = one 58-byte record (17 03 03 00 35), no ChangeCipherSpec before it. Only sets a flowbit. Needs encryption-handling full.
+alert tcp $HOME_NET any -> any 853 (msg:"STD000 resolver - 58-byte client Finished record"; flow:established,to_server; flowbits:isset,std000.dot; dsize:58; content:"|17 03 03 00 35|"; depth:5; flowbits:set,std000.dotfin; flowbits:noalert; classtype:command-and-control; sid:1011025; rev:1;)
+# 1011026: the query record. No padding and no EDNS: record = 2 + 12 + (name length + 2) + 4 + 22 bytes. For an 18-character
+# name such as the control name that is 60 bytes (17 03 03 00 37). Catches a lookup of a name of that length on a flow that already
+# matched 1011024 and 1011025. Cannot prove which name; other 18-character names asked by the same client look the same.
+# Needs encryption-handling full. Ordinary software: very unlikely on such a flow (common DoT clients also pad their queries).
+alert tcp $HOME_NET any -> any 853 (msg:"STD000 resolver - 60-byte DoT query record (18-character name, length of the control name)"; flow:established,to_server; flowbits:isset,std000.dotfin; dsize:60; content:"|17 03 03 00 37|"; depth:5; classtype:command-and-control; sid:1011026; rev:1;)
+
+# --- floods over the same TLS client (ports other than 853; works without JA3) ---
+# 1011027: hello without SNI on any other port: fixed block from the suite list through the key-share header at fixed offsets.
+# Catches the TLS variant of the TCP flood and HTTPS floods against a bare address. One alert per source and minute. Ordinary software: unlikely (see 1011020).
+alert tcp any any -> any !853 (msg:"STD000 flood - bot TLS ClientHello without SNI"; flow:established,to_server; content:"|16 03 01|"; depth:3; content:"|01|"; offset:5; depth:1; content:"|03 03|"; offset:9; depth:2; content:"|20|"; offset:43; depth:1; content:"|00 06 13 03 13 01 13 02 01 00|"; offset:76; depth:10; content:"|00 2b 00 03 02 03 04 00 0a 00 04 00 02 00 1d 00 0d 00 0a 00 08 08 04 04 03 04 01 08 05 00 2d 00 02 01 01 00 33 00 26 00 24 00 1d 00 20|"; offset:88; depth:45; flowbits:set,std000.tls; threshold:type limit, track by_src, count 1, seconds 60; classtype:attempted-dos; sid:1011027; rev:1;)
+# 1011028: hello with SNI: server_name is the first extension, directly followed by the same fixed block. Catches HTTPS floods
+# against a host name (the SNI is the flood target). One alert per source and minute. Ordinary software: unlikely (see 1011020).
+alert tcp any any -> any !853 (msg:"STD000 flood - bot TLS ClientHello with SNI"; flow:established,to_server; content:"|16 03 01|"; depth:3; content:"|01|"; offset:5; depth:1; content:"|03 03|"; offset:9; depth:2; content:"|20|"; offset:43; depth:1; content:"|00 06 13 03 13 01 13 02 01 00|"; offset:76; depth:10; content:"|00 00|"; offset:88; depth:2; content:"|00 2b 00 03 02 03 04 00 0a 00 04 00 02 00 1d 00 0d 00 0a 00 08 08 04 04 03 04 01 08 05 00 2d 00 02 01 01 00 33 00 26 00 24 00 1d 00 20|"; distance:7; within:310; flowbits:set,std000.tls; threshold:type limit, track by_src, count 1, seconds 60; classtype:attempted-dos; sid:1011028; rev:1;)
+
+# --- HTTP/2 flood opener in clear (HTTP/2 with prior knowledge, no TLS) ---
+# 1011029: the fixed 70 bytes: preface, SETTINGS 1=65536 2=0 4=6291456 6=262144, WINDOW_UPDATE 15663105 (the values of a desktop
+# Chrome, which never speaks HTTP/2 without TLS). Catches the cleartext HTTP/2 flood on any port. Cannot catch the same opener inside TLS
+# (there it is one 92-byte record after the 58-byte Finished). Ordinary software: unlikely; a tool that copies Chrome's values over cleartext would match.
+alert tcp any any -> any any (msg:"STD000 flood - cleartext HTTP/2 opener with Chrome SETTINGS and WINDOW_UPDATE"; flow:established,to_server; content:"PRI * HTTP/2.0|0d 0a 0d 0a|SM|0d 0a 0d 0a 00 00 18 04 00 00 00 00 00 00 01 00 01 00 00 00 02 00 00 00 00 00 04 00 60 00 00 00 06 00 04 00 00 00 00 04 08 00 00 00 00 00 00 ef 00 01|"; depth:70; threshold:type limit, track by_src, count 1, seconds 60; classtype:attempted-dos; sid:1011029; rev:1;)

@@ -1,0 +1,6 @@
+# stress_agent DDoS bot control channel. Written from the client binary
+# (sha256 9d245f0c7d0268599273b7cbd2f75a075229044b8e7fc0b16f1a23e397a4312e); NOT tested against live traffic.
+# The server's reply to "hello" must be exactly Sxoe15007jshHe; the bot then registers with an AGENT line.
+# Change the sids to fit your local range. See note 001 at tahuyalabs.com.
+alert tcp any any -> any any (msg:"stress_agent C2 greeting token (server to bot)"; flow:established,to_client; content:"Sxoe15007jshHe"; depth:14; classtype:trojan-activity; sid:1000101; rev:1;)
+alert tcp any any -> any any (msg:"stress_agent bot registration (AGENT line)"; flow:established,to_server; content:"AGENT "; depth:6; pcre:"/^AGENT [A-Za-z0-9._-]+-[a-z0-9_]+-[0-9a-f]{8} [a-z0-9_]+ [0-9.]+Pro\n/"; classtype:trojan-activity; sid:1000102; rev:1;)

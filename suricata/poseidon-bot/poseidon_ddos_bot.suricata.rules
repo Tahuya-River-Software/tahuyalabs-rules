@@ -1,0 +1,6 @@
+# "Poseidon" ADB DDoS bot: traffic to its server, the download of the package, and the delivery line on ADB.
+# The control link is encrypted and is not matched by content. Written from the sample; no traffic capture exists.
+# Change the sids to fit your local range. See note 006 at tahuyalabs.com.
+alert ip $HOME_NET any -> 160.202.65.102 any (msg:"POSEIDON-BOT traffic to Poseidon server 160.202.65.102"; threshold:type limit,track by_src,count 1,seconds 300; classtype:trojan-activity; sid:1006001; rev:1;)
+alert http $HOME_NET any -> $EXTERNAL_NET any (msg:"POSEIDON-BOT download of poseidon_universal.apk"; flow:established,to_server; http.uri; content:"/poseidon_universal.apk"; endswith; classtype:trojan-activity; sid:1006002; rev:1;)
+alert tcp $EXTERNAL_NET any -> $HOME_NET 5555 (msg:"POSEIDON-BOT ADB delivery line for poseidon_universal.apk"; flow:established,to_server; content:"poseidon_universal.apk && chmod 755 poseidon_universal.apk && ./poseidon_universal.apk"; classtype:trojan-activity; sid:1006003; rev:1;)

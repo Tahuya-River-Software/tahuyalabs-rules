@@ -1,0 +1,33 @@
+# morte (Mirai fork of the Condi branch, DDoS bot delivered over exposed ADB), Suricata 7 rules.
+# Written from static analysis of one ARM build and of the typed delivery lines, with no real control traffic available.
+# Limits: the control protocol is plain TCP and was read from code only; most control rules are tied to port 12121.
+# No key material is used. sids 1012001-1012012. $HOME_NET / $EXTERNAL_NET as in suricata.yaml. See note 012 at tahuyalabs.com.
+
+# --- delivery ---
+# 1012001: catches the typed ADB shell lines (inbound tcp/5555, any ADB payload carrying the URL directory). Cannot catch a renamed directory.
+alert tcp any any -> $HOME_NET 5555 (msg:"MORTE ADB delivery - download path /00101010101001/ in ADB shell stream"; flow:established,to_server; content:"/00101010101001/"; classtype:trojan-activity; sid:1012001; rev:1;)
+# 1012002: catches the ADB sync push / chmod / start of /data/local/tmp/morte.<arch>. Cannot catch a renamed file.
+alert tcp any any -> $HOME_NET 5555 (msg:"MORTE ADB delivery - /data/local/tmp/morte.<arch> pushed or started"; flow:established,to_server; content:"/data/local/tmp/morte."; classtype:trojan-activity; sid:1012002; rev:1;)
+# 1012003: catches a device requesting the payload over HTTP. Path only; the host changes.
+alert http any any -> any any (msg:"MORTE payload download - GET /00101010101001/morte.<arch>"; flow:established,to_server; http.method; content:"GET"; http.uri; content:"/00101010101001/morte."; startswith; classtype:trojan-activity; sid:1012003; rev:1;)
+# 1012004: same download by file name only (other directory). Weaker: any file called /morte.<arch>.
+alert http any any -> any any (msg:"MORTE payload download - URI ends in /morte.<arch> (name only)"; flow:established,to_server; http.uri; pcre:"/\/morte\.(arm[4-7]?|arc|mips|mpsl|x86(_64)?|ppc|sh4)$/"; classtype:trojan-activity; sid:1012004; rev:1;)
+
+# --- C2 (static reading of main / attack_parse; plain TCP, port from the table = 12121) ---
+# 1012005: registration record. After the 4-byte hello the bot sends id, tag byte and "<arch>|<method list>". The method list is the
+# build's capability text and is port independent. Catches any arch and any id; a build with another method set will not match.
+alert tcp $HOME_NET any -> any any (msg:"MORTE C2 registration - method list |fivem,handshake,icmp,mc,mckill,ovpn,ssh,tls,wgl,wg"; flow:established,to_server; content:"|7c|fivem,handshake,icmp,mc,mckill,ovpn,ssh,tls,wgl,wg"; depth:400; classtype:command-and-control; sid:1012005; rev:1;)
+# 1012006: hello + start of the registration record on the configured port. Needs the stream to start with 00 00 00 01; shared hello with every Mirai fork, so tied to port 12121.
+alert tcp $HOME_NET any -> any 12121 (msg:"MORTE C2 hello 00 00 00 01 to tcp/12121"; flow:established,to_server; content:"|00 00 00 01|"; depth:4; flowbits:set,morte.hello; classtype:command-and-control; sid:1012006; rev:1;)
+# 1012007: keep-alive, two zero bytes about every 40 s while idle, only after 1012006 set the flowbit. Cannot fire if the hello was missed.
+alert tcp $HOME_NET any -> any 12121 (msg:"MORTE C2 keep-alive 00 00 after hello"; flow:established,to_server; flowbits:isset,morte.hello; dsize:2; content:"|00 00|"; threshold:type limit, track by_src, count 1, seconds 600; classtype:command-and-control; sid:1012007; rev:1;)
+# 1012008: server commands without body: length 5, 4-byte duration, command 0xFC (stand down), 0xFD (uninstall) or 0xFF (stop). Only on port 12121: the 7-byte shape is too short to be used elsewhere.
+alert tcp any 12121 -> $HOME_NET any (msg:"MORTE C2 command - stand down / uninstall / stop (0xFC 0xFD 0xFF)"; flow:established,to_client; dsize:7; content:"|00 05|"; depth:2; byte_test:1,>=,0xfc,6; byte_test:1,!=,0xfe,6; classtype:command-and-control; sid:1012008; rev:1;)
+# 1012009: server update command 0xFE (host, name prefix, URL directory as length-prefixed text). Only on port 12121.
+alert tcp any 12121 -> $HOME_NET any (msg:"MORTE C2 command - update (0xFE download and exec)"; flow:established,to_client; content:"|fe|"; offset:6; depth:1; byte_test:2,>,7,0; byte_test:2,<,300,0; classtype:command-and-control; sid:1012009; rev:1;)
+# 1012010: named attack start 0xFA followed by one of the registered names. Only on port 12121.
+alert tcp any 12121 -> $HOME_NET any (msg:"MORTE C2 command - named attack start (0xFA)"; flow:established,to_client; content:"|fa|"; offset:6; depth:1; pcre:"/^.{7}[\x01-\x20](fivem|handshake|icmp|mc|mckill|ovpn|ssh|tls|wgl|wg)/s"; classtype:command-and-control; sid:1012010; rev:1;)
+# 1012011: C2 name lookup. The bot asks 8.8.8.8 directly over UDP/53, so this fires on any path that carries the query; a local resolver will not see it.
+alert dns any any -> any any (msg:"MORTE C2 name lookup hck.an7dar.online"; dns.query; content:"hck.an7dar.online"; nocase; endswith; classtype:command-and-control; sid:1012011; rev:1;)
+# 1012012: instance replacement / C2 to the literal fallback address on tcp/12121 (address is campaign data and will age).
+alert tcp $HOME_NET any -> 38.87.116.168 12121 (msg:"MORTE C2 connection to fallback address 38.87.116.168 tcp/12121"; flow:to_server; flags:S,12; threshold:type limit, track by_src, count 1, seconds 3600; classtype:command-and-control; sid:1012012; rev:1;)

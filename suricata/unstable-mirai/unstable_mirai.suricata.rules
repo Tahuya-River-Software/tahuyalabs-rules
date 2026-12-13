@@ -1,0 +1,24 @@
+# Suricata rules for "unstable", a Mirai-source DDoS bot with three added exploit scanners, pushed to Android devices over ADB.
+# Layouts come from static analysis of one ARM build and from logged delivery text. No packet capture of this bot was
+# available: the rules were run only on a synthetic capture built from that reading. No rule holds a control address or a download host.
+# sids 1017001-1017012. 1017010 is a flowbit setter and does not alert.
+#
+# --- the three added exploit scanners (requests are fixed texts in the bot; only the download host would change) ---
+alert http any any -> any any (msg:"DRAFT unstable Mirai fork JAWS /shell injection fetching jaws"; flow:established,to_server; http.method; content:"GET"; http.uri.raw; content:"/shell?cd+/tmp|3b|rm+-rf+*|3b|wget+"; startswith; content:"/jaws|3b|sh+/tmp/jaws"; endswith; http.user_agent; content:"Hello, world"; classtype:web-application-attack; sid:1017001; rev:1;)
+alert tcp any any -> any 37215 (msg:"DRAFT unstable Mirai fork Huawei DeviceUpgrade request dropping .hiroshima"; flow:established,to_server; content:"POST /ctrlt/DeviceUpgrade_1 HTTP/1.1|0d 0a|Content-Length|3a 20|430|0d 0a|"; depth:59; content:" -l /tmp/.hiroshima -r /"; fast_pattern; content:"huawei.selfrep"; distance:0; classtype:web-application-attack; sid:1017002; rev:1;)
+alert tcp any any -> any any (msg:"DRAFT unstable Mirai fork drop-and-start line (.hiroshima huawei.selfrep), any port"; flow:established,to_server; content:"/tmp/.hiroshima huawei.selfrep"; fast_pattern; classtype:web-application-attack; sid:1017003; rev:1;)
+alert tcp any any -> any 443 (msg:"DRAFT unstable Mirai fork clear-text GPON diag_Form request on tcp/443"; flow:established,to_server; content:"POST /GponForm/diag_Form?style/ HTTP/1.1|0d 0a|User-Agent|3a 20|Hello, World|0d 0a|"; depth:68; classtype:web-application-attack; sid:1017004; rev:1;)
+alert tcp any any -> any any (msg:"DRAFT unstable Mirai fork GPON dest_host injection saving /tmp/gaf"; flow:established,to_server; content:"XWebPageName=diag&diag_action=ping"; content:"dest_host=`busybox+wget+http|3a|//"; distance:0; content:"+-O+/tmp/gaf|3b|sh+/tmp/gaf`"; distance:0; fast_pattern; classtype:web-application-attack; sid:1017005; rev:1;)
+#
+# --- Telnet scanner: the shell test typed after a login ---
+alert tcp any any -> any [23,2323] (msg:"DRAFT unstable Mirai fork Telnet shell test (busybox UNSTABLE)"; flow:established,to_server; content:"/bin/busybox UNSTABLE|0d 0a|"; classtype:trojan-activity; sid:1017006; rev:1;)
+#
+# --- ADB delivery (text from a logged delivery; the pushing tool is not in the bot) ---
+alert tcp any any -> any 5555 (msg:"DRAFT ADB shell: chmod and start of a hidden file in /data/local/tmp with a .selfrep argument"; flow:established,to_server; content:"OPEN"; content:"shell|3a|"; distance:20; within:8; content:"chmod 777 /data/local/tmp/."; distance:0; pcre:"/\/data\/local\/tmp\/\.[A-Za-z0-9_]{1,8} [a-z0-9]{2,10}\.selfrep/"; classtype:trojan-activity; sid:1017007; rev:1;)
+alert tcp any any -> any 5555 (msg:"DRAFT ADB sync push to /data/local/tmp/.x"; flow:established,to_server; content:"SEND"; content:"/data/local/tmp/.x,"; distance:4; within:19; classtype:trojan-activity; sid:1017008; rev:1;)
+#
+# --- control connection: stock Mirai opening, four bytes 00 00 00 01, then one length byte and the start argument as identifier ---
+alert tcp any any -> any 1337 (msg:"DRAFT Mirai-source hello (00 00 00 01 first) to tcp/1337"; flow:established,to_server; dsize:4; content:"|00 00 00 01|"; stream_size:client,=,5; classtype:trojan-activity; sid:1017009; rev:1;)
+alert tcp any any -> any any (msg:"DRAFT Mirai-source hello first segment (setter)"; flow:established,to_server; dsize:4; content:"|00 00 00 01|"; stream_size:client,=,5; flowbits:set,unstable.hello; flowbits:noalert; sid:1017010; rev:1;)
+alert tcp any any -> any any (msg:"DRAFT Mirai-source hello followed by a .selfrep identifier"; flow:established,to_server; flowbits:isset,unstable.hello; dsize:<40; stream_size:client,<,45; content:".selfrep"; isdataat:!1,relative; classtype:trojan-activity; sid:1017011; rev:1;)
+alert tcp any any -> any any (msg:"DRAFT Mirai-source hello with a .selfrep identifier in one segment"; flow:established,to_server; dsize:14<>40; content:"|00 00 00 01|"; depth:4; byte_jump:1,0,relative; isdataat:!1,relative; content:".selfrep"; isdataat:!1,relative; stream_size:client,<,45; classtype:trojan-activity; sid:1017012; rev:1;)

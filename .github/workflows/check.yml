@@ -1,0 +1,40 @@
+# .github/workflows/check.yml for Tahuya-River-Software/tahuyalabs-rules (CR-078, build 2026-12-13)
+# Parse check only: compiles every YARA file and loads every Suricata file in test mode, and checks SHA256SUMS.
+# It scans no files and runs nothing from the rules. Audit C1: triggers are push to main and manual dispatch only
+# (never pull_request or pull_request_target); actions pinned by commit hash; token read-only; no secrets.
+name: parse-check
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  parse:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install YARA and Suricata (Ubuntu packages)
+        run: sudo apt-get update -q && sudo apt-get install -y -q yara suricata
+      - name: Check SHA256SUMS
+        run: sha256sum --strict -c SHA256SUMS
+      - name: Compile YARA rules
+        run: |
+          set -euo pipefail
+          shopt -s globstar nullglob
+          n=0
+          for f in yara/**/*.yar; do yarac "$f" "$RUNNER_TEMP/out.yarc"; n=$((n+1)); done
+          echo "compiled $n YARA files"
+      - name: Load Suricata rules (suricata -T)
+        run: |
+          set -euo pipefail
+          shopt -s globstar nullglob
+          n=0
+          for f in suricata/**/*.rules; do
+            sudo suricata -T -S "$f" -l "$RUNNER_TEMP" > /dev/null 2> "$RUNNER_TEMP/err" || { cat "$RUNNER_TEMP/err"; exit 1; }
+            n=$((n+1))
+          done
+          echo "loaded $n Suricata files"
